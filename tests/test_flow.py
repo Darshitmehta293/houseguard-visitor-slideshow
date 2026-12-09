@@ -47,9 +47,13 @@ c = app.test_client()
 admin = app.test_client()
 
 
-def submit(token, phone, name, photo=None, client=c):
+def submit(token, phone, name, photo=None, client=c, consent="1", photos=None):
     data = {"token": token, "phone": phone, "name": name}
-    if photo is not False:
+    if consent is not None:
+        data["consent"] = consent
+    if photos is not None:
+        data["photos"] = [(p, "p%d.jpg" % idx) for idx, p in enumerate(photos)]
+    elif photo is not False:
         data["photo"] = (photo or jpeg_bytes(), "p.jpg")
     return client.post("/api/visit", data=data, content_type="multipart/form-data")
 
@@ -88,7 +92,11 @@ check("bad token on submit", submit("nope", "9876543210", "Asha").status_code ==
 check("bad phone rejected", submit(token, "12345", "Asha").status_code == 400)
 check("short name rejected", submit(token, "9876543210", "A").status_code == 400)
 check("missing photo rejected", submit(token, "9876543210", "Asha", photo=False).status_code == 400)
+check("missing consent rejected", submit(token, "9876543210", "Asha", consent=None).status_code == 400)
+check("unchecked consent rejected", submit(token, "9876543210", "Asha", consent="0").status_code == 400)
+check("too many photos rejected", submit(token, "9876543210", "Asha", photos=[jpeg_bytes() for _ in range(6)]).status_code == 400)
 r = c.post("/api/visit", data={"token": token, "phone": "9876543210", "name": "Asha",
+                               "consent": "1",
                                "photo": (io.BytesIO(b"not an image"), "x.jpg")},
            content_type="multipart/form-data")
 check("non-image rejected", r.status_code == 400)
@@ -101,11 +109,12 @@ check("display page blank with wrong key", c.get("/display/1?key=bad").status_co
 check("floor 1 key does not open floor 2", c.get("/display/2?key=" + keys[0]).status_code == 403)
 check("display page loads with key", c.get("/display/1?key=" + keys[0]).status_code == 200)
 
-# ---- happy path: guest submits, all 3 TVs show it ----
-check("valid submit ok", submit(token, "+91 98765 43210", "Asha Patel").status_code == 200)
+# ---- happy path: guest submits multiple photos, all 3 TVs show them ----
+check("valid multi-photo submit ok", submit(token, "+91 98765 43210", "Asha Patel", photos=[jpeg_bytes(), jpeg_bytes()]).status_code == 200)
 for i, k in enumerate(keys, start=1):
     r, d = jget(c, "/api/display/%d?key=%s" % (i, k))
     check("floor %d TV shows the guest" % i, len(d["visits"]) == 1 and d["visits"][0]["name"] == "Asha Patel")
+    check("floor %d TV includes both photos" % i, len(d["visits"][0]["photos"]) == 2 and d["visits"][0]["returning"] is False)
 photo_url = d["visits"][0]["photo"]
 check("photo loads with display key", c.get(photo_url).status_code == 200)
 check("photo blocked without key", c.get(photo_url.split("?")[0]).status_code == 403)
@@ -118,6 +127,15 @@ vid = d["visits"][0]["id"]
 check("approve works", jpost(admin, "/api/admin/visits/%d/decide" % vid, {"action": "approve"}).status_code == 200)
 r, d = jget(c, "/api/display/1?key=" + keys[0])
 check("TV clears after approve", d["visits"] == [])
+
+# ---- returning visitor: slideshow plays new photo + previous photos ----
+check("returning visitor submit ok", submit(token, "9876543210", "Asha Patel").status_code == 200)
+r, d = jget(c, "/api/display/1?key=" + keys[0])
+check("returning visitor flagged", len(d["visits"]) == 1 and d["visits"][0]["returning"] is True)
+slides = d["visits"][0]["photos"]
+check("returning visitor has new + previous photos", len(slides) == 3 and slides[0]["is_previous"] is False and slides[1]["is_previous"] is True)
+ret_vid = d["visits"][0]["id"]
+check("approve returning visit", jpost(admin, "/api/admin/visits/%d/decide" % ret_vid, {"action": "approve"}).status_code == 200)
 check("cannot decide twice", jpost(admin, "/api/admin/visits/%d/decide" % vid, {"action": "deny"}).status_code == 409)
 r, d = jget(admin, "/api/admin/visitors")
 check("approved visitor not blocked", d["visitors"][0]["blocked"] is False)
@@ -150,9 +168,12 @@ submit(token, "9123456780", "Ravi Back")
 r, d = jget(c, "/api/display/1?key=" + keys[0])
 check("unblocked guest shows on TV again", "Ravi Back" in [v["name"] for v in d["visits"]])
 
-# ---- expiry ----
+# ---- expiry & slide duration ----
 check("expiry setting validated", jpost(admin, "/api/admin/settings", {"expiry_minutes": 0}).status_code == 400)
-check("expiry setting saved", jpost(admin, "/api/admin/settings", {"expiry_minutes": 5}).status_code == 200)
+check("slide_seconds validated", jpost(admin, "/api/admin/settings", {"slide_seconds": 1}).status_code == 400)
+check("expiry and slide_seconds saved", jpost(admin, "/api/admin/settings", {"expiry_minutes": 5, "slide_seconds": 5}).status_code == 200)
+r, d = jget(c, "/api/display/1?key=" + keys[0])
+check("display receives slide_seconds", d["slide_seconds"] == 5)
 conn = sqlite3.connect(hg.DB_PATH)
 conn.execute("UPDATE visits SET expires_at = ? WHERE status='pending'", (int(time.time()) - 5,))
 conn.commit()
@@ -191,6 +212,17 @@ hg.limiter.reset()
 app.config["RATE_IP_MAX"] = 1000
 codes = [submit(new_token, "9555555555", "Same Phone").status_code for _ in range(5)]
 check("per-phone rate limit kicks in", codes[:3] == [200, 200, 200] and codes[3] == 429, str(codes))
+
+# ---- concurrent uploads ----
+from concurrent.futures import ThreadPoolExecutor  # noqa: E402
+hg.limiter.reset()
+app.config["RATE_IP_MAX"] = 1000
+def _conc_submit(idx):
+    cl = app.test_client()
+    return submit(new_token, "91111%05d" % idx, "Concurrent %d" % idx, client=cl).status_code
+with ThreadPoolExecutor(max_workers=6) as pool:
+    conc_codes = list(pool.map(_conc_submit, range(6)))
+check("concurrent uploads all succeed", conc_codes == [200] * 6, str(conc_codes))
 
 # ---- display JS is plain ES5-style ----
 js = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "static", "display.js")).read()
