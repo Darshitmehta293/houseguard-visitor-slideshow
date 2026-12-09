@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HouseGuard admin</title>
+<link rel="stylesheet" href="/static/admin.css?v={{ ver }}">
+</head>
+<body>
+<header>
+  <h1>HouseGuard</h1>
+  <nav id="tabs">
+    <button data-tab="live" class="on">Live <span id="badge" class="badge" hidden>0</span></button>
+    <button data-tab="history">History</button>
+    <button data-tab="visitors">Visitors</button>
+    <button data-tab="settings">Settings</button>
+  </nav>
+  <form method="post" action="/admin/logout"><button class="plain" type="submit">Log out</button></form>
+</header>
+
+<main>
+  <section id="tab-live" class="tab on">
+    <p class="muted" id="live-empty" hidden>No one is waiting at the door.</p>
+    <div id="live-grid" class="grid"></div>
+  </section>
+
+  <section id="tab-history" class="tab">
+    <div class="toolbar">
+      <label>Status
+        <select id="filter">
+          <option value="all">All</option>
+          <option value="pending">Pending</option>
+          <option value="approved">Approved</option>
+          <option value="denied">Denied</option>
+          <option value="blocked">Blocked attempts</option>
+          <option value="expired">Expired</option>
+        </select>
+      </label>
+    </div>
+    <div class="scroll"><table id="history-table"><thead><tr>
+      <th>Photo</th><th>Name</th><th>Phone</th><th>Time</th><th>Status</th>
+    </tr></thead><tbody></tbody></table></div>
+  </section>
+
+  <section id="tab-visitors" class="tab">
+    <div class="scroll"><table id="visitors-table"><thead><tr>
+      <th>Name</th><th>Phone</th><th>Visits</th><th>Last visit</th><th>State</th><th></th>
+    </tr></thead><tbody></tbody></table></div>
+  </section>
+
+  <section id="tab-settings" class="tab">
+    <div class="panel">
+      <h2>Door QR code</h2>
+      <p class="warn" id="local-warn" hidden>This address only works inside your home network. Guests on mobile
+        data cannot open it. Set <code>PUBLIC_BASE_URL</code> to your public https address and restart.</p>
+      <img id="qr" alt="QR code" width="240" height="240">
+      <p class="muted">Print this and stick it on the door. Guests land on:</p>
+      <p><code id="guest-url"></code></p>
+      <button class="btn" id="regen">Generate a new QR code</button>
+      <p class="muted">A new code makes the old printed one stop working.</p>
+    </div>
+
+    <div class="panel">
+      <h2>TV screens</h2>
+      <p class="muted">Open the matching link in the TV's browser, one per floor. Add
+        <code>&amp;test=1</code> to check connection, screen size and browser details.</p>
+      <div id="displays"></div>
+    </div>
+
+    <div class="panel">
+      <h2>Timing</h2>
+      <label>Remove a waiting guest from the TVs after
+        <input id="expiry" type="number" min="1" max="120" style="width:5em"> minutes</label>
+      <button class="btn" id="save-expiry">Save</button>
+      <span id="expiry-msg" class="muted"></span>
+      <p class="muted" id="retention"></p>
+    </div>
+  </section>
+</main>
+
+<div id="lightbox" hidden><img alt=""></div>
+<script src="/static/admin.js?v={{ ver }}"></script>
+</body>
+</html>

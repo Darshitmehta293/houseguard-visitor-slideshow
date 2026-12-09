@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Visitor check-in</title>
+<link rel="stylesheet" href="/static/guest.css?v={{ ver }}">
+</head>
+<body>
+<main class="card" id="app" data-token="{{ token }}">
+  <h1>Visitor check-in</h1>
+  <p class="muted">Please fill in these 3 quick steps so the people inside know who is at the door.</p>
+  <div class="dots" id="dots"><span class="on"></span><span></span><span></span></div>
+
+  <form class="step active" id="step1" novalidate>
+    <h2>Your mobile number</h2>
+    <label for="phone">Phone number</label>
+    <input id="phone" type="tel" inputmode="numeric" autocomplete="tel" maxlength="16" placeholder="98765 43210">
+    <p class="error" id="err1"></p>
+    <button class="btn primary" type="submit">Next</button>
+  </form>
+
+  <form class="step" id="step2" novalidate>
+    <h2>Your name</h2>
+    <label for="name">Full name</label>
+    <input id="name" type="text" autocomplete="name" maxlength="60" placeholder="Your name">
+    <p class="error" id="err2"></p>
+    <button class="btn primary" type="submit">Next</button>
+    <button class="btn link" type="button" data-back="1">Back</button>
+  </form>
+
+  <form class="step" id="step3" novalidate>
+    <h2>Your photo</h2>
+    <div class="preview" id="preview"></div>
+    <div class="photo-actions">
+      <label class="btn" for="cam">Take photo</label>
+      <label class="btn" for="gallery">Upload</label>
+    </div>
+    <input id="cam" type="file" accept="image/*" capture="user">
+    <input id="gallery" type="file" accept="image/*">
+    <p class="error" id="err3"></p>
+    <button class="btn primary" type="submit" id="send" disabled>Submit</button>
+    <button class="btn link" type="button" data-back="2">Back</button>
+    <p class="consent">Your name, phone number and photo are shown to the people in this house
+      and kept for {{ retention }} days.</p>
+  </form>
+
+  <section class="step center" id="done">
+    <div class="tick">&#10003;</div>
+    <h2>Thank you, <span id="who"></span></h2>
+    <p class="muted">The people inside have been notified. Please wait at the door.</p>
+  </section>
+</main>
+<script src="/static/guest.js?v={{ ver }}"></script>
+</body>
+</html>

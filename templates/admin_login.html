@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HouseGuard admin</title>
+<link rel="stylesheet" href="/static/guest.css?v={{ ver }}">
+</head>
+<body>
+<main class="card">
+  <h1>HouseGuard admin</h1>
+  <form method="post" action="/admin/login" autocomplete="on">
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" autofocus required>
+    {% if error %}<p class="error">{{ error }}</p>{% endif %}
+    <button class="btn primary" type="submit">Log in</button>
+  </form>
+</main>
+</body>
+</html>
