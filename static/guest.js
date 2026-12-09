@@ -3,7 +3,8 @@
 
   var app = document.getElementById('app');
   var token = app.getAttribute('data-token');
-  var state = { phone: '', name: '', blob: null };
+  var state = { phone: '', name: '', blobs: [] };
+  var MAX_PHOTOS = 5;
   var panels = {
     1: document.getElementById('step1'),
     2: document.getElementById('step2'),
@@ -67,11 +68,46 @@
     });
   }
 
-  // Step 3: photo
+  // Step 3: photos + consent
   var preview = document.getElementById('preview');
+  var thumbs = document.getElementById('thumbs');
+  var consentBox = document.getElementById('consent');
   var sendBtn = document.getElementById('send');
   var err3 = document.getElementById('err3');
-  var previewUrl = null;
+
+  function updateSubmitState() {
+    sendBtn.disabled = !(state.blobs.length > 0 && consentBox.checked);
+  }
+
+  function renderPhotos() {
+    thumbs.innerHTML = '';
+    if (state.blobs.length === 0) {
+      preview.style.backgroundImage = '';
+      preview.className = 'preview';
+    } else {
+      preview.style.backgroundImage = 'url("' + state.blobs[0].url + '")';
+      preview.className = 'preview has';
+      state.blobs.forEach(function (item, idx) {
+        var wrap = document.createElement('div');
+        wrap.className = 'thumb';
+        wrap.style.backgroundImage = 'url("' + item.url + '")';
+        var rm = document.createElement('button');
+        rm.type = 'button';
+        rm.className = 'thumb-rm';
+        rm.textContent = '\u00d7';
+        rm.setAttribute('aria-label', 'Remove photo');
+        rm.onclick = function () {
+          URL.revokeObjectURL(item.url);
+          state.blobs.splice(idx, 1);
+          renderPhotos();
+          updateSubmitState();
+        };
+        wrap.appendChild(rm);
+        thumbs.appendChild(wrap);
+      });
+    }
+    updateSubmitState();
+  }
 
   function compress(file, cb) {
     var url = URL.createObjectURL(file);
@@ -96,27 +132,44 @@
   }
 
   function onPicked(input) {
-    var file = input.files && input.files[0];
-    if (!file) return;
+    var files = input.files ? Array.prototype.slice.call(input.files) : [];
+    if (!files.length) return;
     err3.textContent = '';
+    var remaining = MAX_PHOTOS - state.blobs.length;
+    if (remaining <= 0) {
+      err3.textContent = 'You can upload up to ' + MAX_PHOTOS + ' photos.';
+      input.value = '';
+      return;
+    }
+    if (files.length > remaining) {
+      err3.textContent = 'Only the first ' + remaining + ' photo(s) were added (max ' + MAX_PHOTOS + ').';
+      files = files.slice(0, remaining);
+    }
     sendBtn.disabled = true;
-    compress(file, function (blob) {
-      state.blob = blob;
-      if (previewUrl) URL.revokeObjectURL(previewUrl);
-      previewUrl = URL.createObjectURL(blob);
-      preview.style.backgroundImage = 'url("' + previewUrl + '")';
-      preview.className = 'preview has';
-      sendBtn.disabled = false;
+    var pending = files.length;
+    files.forEach(function (file) {
+      compress(file, function (blob) {
+        state.blobs.push({ blob: blob, url: URL.createObjectURL(blob) });
+        pending -= 1;
+        if (pending === 0) {
+          renderPhotos();
+        }
+      });
     });
     input.value = '';
   }
   document.getElementById('cam').addEventListener('change', function () { onPicked(this); });
   document.getElementById('gallery').addEventListener('change', function () { onPicked(this); });
+  consentBox.addEventListener('change', updateSubmitState);
 
   panels[3].addEventListener('submit', function (e) {
     e.preventDefault();
-    if (!state.blob) {
-      err3.textContent = 'Please add a photo first.';
+    if (!state.blobs.length) {
+      err3.textContent = 'Please add at least one photo first.';
+      return;
+    }
+    if (!consentBox.checked) {
+      err3.textContent = 'Please confirm display consent before submitting.';
       return;
     }
     sendBtn.disabled = true;
@@ -127,7 +180,10 @@
     fd.append('token', token);
     fd.append('phone', state.phone);
     fd.append('name', state.name);
-    fd.append('photo', state.blob, 'photo.jpg');
+    fd.append('consent', '1');
+    state.blobs.forEach(function (item, idx) {
+      fd.append('photos', item.blob, 'photo_' + idx + '.jpg');
+    });
 
     fetch('/api/visit', { method: 'POST', body: fd })
       .then(function (r) {
@@ -140,13 +196,13 @@
           go(4);
         } else {
           err3.textContent = res.body.error || 'Something went wrong. Please try again.';
-          sendBtn.disabled = false;
+          updateSubmitState();
           sendBtn.textContent = 'Submit';
         }
       })
       .catch(function () {
         err3.textContent = 'Network problem. Please check your connection and try again.';
-        sendBtn.disabled = false;
+        updateSubmitState();
         sendBtn.textContent = 'Submit';
       });
   });

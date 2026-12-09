@@ -29,8 +29,13 @@ DB_PATH = os.path.join(DATA_DIR, "houseguard.db")
 
 NUM_FLOORS = int(os.environ.get("NUM_FLOORS", "3"))
 DEFAULT_EXPIRY_MIN = int(os.environ.get("EXPIRY_MINUTES", "10"))
+DEFAULT_SLIDE_SEC = int(os.environ.get("SLIDE_SECONDS", "7"))
 RETENTION_DAYS = int(os.environ.get("RETENTION_DAYS", "7"))
 PUBLIC_BASE_URL = os.environ.get("PUBLIC_BASE_URL", "").rstrip("/")
+MAX_PHOTOS_PER_VISIT = 5
+MAX_PREVIOUS_PHOTOS = 5
+
+Image.MAX_IMAGE_PIXELS = 25_000_000
 
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
@@ -119,6 +124,13 @@ CREATE TABLE IF NOT EXISTS visits (
 );
 CREATE INDEX IF NOT EXISTS idx_visits_status ON visits(status, expires_at);
 CREATE INDEX IF NOT EXISTS idx_visits_visitor ON visits(visitor_id);
+CREATE TABLE IF NOT EXISTS visit_photos (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    visit_id   INTEGER NOT NULL REFERENCES visits(id) ON DELETE CASCADE,
+    photo      TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_visit_photos_visit ON visit_photos(visit_id);
 CREATE TABLE IF NOT EXISTS displays (
     floor     INTEGER PRIMARY KEY,
     token     TEXT NOT NULL,
@@ -142,6 +154,14 @@ def init_db():
                  (secrets.token_urlsafe(12),))
     conn.execute("INSERT OR IGNORE INTO settings(key, value) VALUES ('expiry_minutes', ?)",
                  (str(DEFAULT_EXPIRY_MIN),))
+    conn.execute("INSERT OR IGNORE INTO settings(key, value) VALUES ('slide_seconds', ?)",
+                 (str(DEFAULT_SLIDE_SEC),))
+    conn.execute(
+        "INSERT INTO visit_photos(visit_id, photo, created_at) "
+        "SELECT v.id, v.photo, v.created_at FROM visits v "
+        "WHERE v.photo IS NOT NULL "
+        "AND NOT EXISTS (SELECT 1 FROM visit_photos vp WHERE vp.visit_id = v.id)"
+    )
     conn.commit()
     conn.close()
 
@@ -343,17 +363,35 @@ def api_visit():
     name = clean_name(request.form.get("name"))
     if not name:
         return jsonify(error="Please enter your name (2 to 60 characters)."), 400
-    upload = request.files.get("photo")
-    if upload is None or not upload.filename:
+    consent = (request.form.get("consent") or "").strip().lower()
+    if consent not in ("1", "true", "yes", "on"):
+        return jsonify(error="Please confirm display consent before submitting."), 400
+
+    uploads = [f for f in request.files.getlist("photos") if f and f.filename]
+    if not uploads:
+        single = request.files.get("photo")
+        if single and single.filename:
+            uploads = [single]
+    if not uploads:
         return jsonify(error="Please add a photo."), 400
+    if len(uploads) > MAX_PHOTOS_PER_VISIT:
+        return jsonify(error="You can upload up to %d photos at once." % MAX_PHOTOS_PER_VISIT), 400
 
     if not limiter.allow("phone:" + phone, app.config["RATE_PHONE_MAX"], window):
         return jsonify(error="Too many attempts. Please wait a few minutes."), 429
 
-    photo = save_photo(upload)
-    if not photo:
-        return jsonify(error="We couldn't read that photo. "
-                             "Please take a new one with the camera."), 400
+    saved_photos = []
+    for upload in uploads:
+        photo = save_photo(upload)
+        if not photo:
+            for p in saved_photos:
+                try:
+                    os.remove(os.path.join(UPLOAD_DIR, p))
+                except OSError:
+                    pass
+            return jsonify(error="We couldn't read that photo. "
+                                 "Please take a new one with the camera."), 400
+        saved_photos.append(photo)
 
     db = get_db()
     now = int(time.time())
@@ -369,11 +407,15 @@ def api_visit():
     # A blocked number gets the same friendly response, but never reaches the TVs.
     status = "blocked" if blocked else "pending"
     expiry = int(get_setting("expiry_minutes") or DEFAULT_EXPIRY_MIN)
-    db.execute("INSERT INTO visits(visitor_id, name, photo, status, created_at, expires_at, ip) "
-               "VALUES (?,?,?,?,?,?,?)",
-               (visitor_id, name, photo, status, now, now + expiry * 60, client_ip()))
+    cur = db.execute("INSERT INTO visits(visitor_id, name, photo, status, created_at, expires_at, ip) "
+                     "VALUES (?,?,?,?,?,?,?)",
+                     (visitor_id, name, saved_photos[0], status, now, now + expiry * 60, client_ip()))
+    visit_id = cur.lastrowid
+    for p in saved_photos:
+        db.execute("INSERT INTO visit_photos(visit_id, photo, created_at) VALUES (?,?,?)",
+                   (visit_id, p, now))
     db.commit()
-    return jsonify(ok=True)
+    return jsonify(ok=True, photo_count=len(saved_photos))
 
 
 # --------------------------------------------------------------------------
@@ -398,13 +440,38 @@ def api_display(floor):
     db.execute("UPDATE displays SET last_seen=? WHERE floor=?", (now, floor))
     db.commit()
     rows = db.execute(
-        "SELECT id, name, photo, created_at, expires_at FROM visits "
+        "SELECT id, visitor_id, name, photo, created_at, expires_at FROM visits "
         "WHERE status='pending' AND expires_at>? AND photo IS NOT NULL "
         "ORDER BY created_at ASC, id ASC", (now,)).fetchall()
-    visits = [{"id": r["id"], "name": r["name"], "created_at": r["created_at"],
-               "expires_at": r["expires_at"],
-               "photo": "/photo/%s?key=%s" % (r["photo"], key)} for r in rows]
-    return jsonify(now=now, visits=visits)
+    slide_seconds = int(get_setting("slide_seconds") or DEFAULT_SLIDE_SEC)
+    visits = []
+    for r in rows:
+        cur_rows = db.execute(
+            "SELECT photo FROM visit_photos WHERE visit_id=? ORDER BY id ASC",
+            (r["id"],)).fetchall()
+        cur_photos = [p["photo"] for p in cur_rows] or [r["photo"]]
+        prev_rows = db.execute(
+            "SELECT vp.photo FROM visit_photos vp "
+            "JOIN visits v2 ON v2.id = vp.visit_id "
+            "WHERE v2.visitor_id=? AND v2.id!=? "
+            "AND v2.status IN ('approved', 'expired', 'pending') "
+            "ORDER BY v2.created_at DESC, vp.id DESC LIMIT ?",
+            (r["visitor_id"], r["id"], MAX_PREVIOUS_PHOTOS)).fetchall()
+        prev_photos = [p["photo"] for p in prev_rows]
+        photos = [{"url": "/photo/%s?key=%s" % (p, key), "is_previous": False}
+                  for p in cur_photos]
+        photos.extend({"url": "/photo/%s?key=%s" % (p, key), "is_previous": True}
+                      for p in prev_photos)
+        visits.append({
+            "id": r["id"],
+            "name": r["name"],
+            "created_at": r["created_at"],
+            "expires_at": r["expires_at"],
+            "photo": "/photo/%s?key=%s" % (cur_photos[0], key),
+            "photos": photos,
+            "returning": len(prev_photos) > 0,
+        })
+    return jsonify(now=now, slide_seconds=slide_seconds, visits=visits)
 
 
 @app.get("/photo/<name>")
@@ -543,6 +610,7 @@ def admin_settings():
                  "last_seen": r["last_seen"],
                  "online": bool(r["last_seen"]) and now - r["last_seen"] <= 15} for r in rows]
     return jsonify(guest_url=guest_url(), expiry_minutes=int(get_setting("expiry_minutes")),
+                   slide_seconds=int(get_setting("slide_seconds") or DEFAULT_SLIDE_SEC),
                    retention_days=RETENTION_DAYS, displays=displays,
                    local_only=is_local_address(base_url()))
 
@@ -551,13 +619,22 @@ def admin_settings():
 @admin_required
 def admin_update_settings():
     body = request.get_json(silent=True) or {}
-    try:
-        minutes = int(body.get("expiry_minutes"))
-    except (TypeError, ValueError):
-        return jsonify(error="expiry_minutes must be a number"), 400
-    if not 1 <= minutes <= 120:
-        return jsonify(error="Choose between 1 and 120 minutes"), 400
-    set_setting("expiry_minutes", minutes)
+    if "expiry_minutes" in body:
+        try:
+            minutes = int(body.get("expiry_minutes"))
+        except (TypeError, ValueError):
+            return jsonify(error="expiry_minutes must be a number"), 400
+        if not 1 <= minutes <= 120:
+            return jsonify(error="Choose between 1 and 120 minutes"), 400
+        set_setting("expiry_minutes", minutes)
+    if "slide_seconds" in body:
+        try:
+            seconds = int(body.get("slide_seconds"))
+        except (TypeError, ValueError):
+            return jsonify(error="slide_seconds must be a number"), 400
+        if not 2 <= seconds <= 60:
+            return jsonify(error="Choose between 2 and 60 seconds"), 400
+        set_setting("slide_seconds", seconds)
     return jsonify(ok=True)
 
 
@@ -589,10 +666,15 @@ def cleanup_once():
         rows = conn.execute("SELECT id, photo FROM visits WHERE photo IS NOT NULL "
                             "AND created_at < ?", (cutoff,)).fetchall()
         for vid, name in rows:
-            try:
-                os.remove(os.path.join(UPLOAD_DIR, name))
-            except FileNotFoundError:
-                pass
+            extra = conn.execute("SELECT photo FROM visit_photos WHERE visit_id=?",
+                                 (vid,)).fetchall()
+            filenames = {name} | {r[0] for r in extra}
+            for fname in filenames:
+                try:
+                    os.remove(os.path.join(UPLOAD_DIR, fname))
+                except FileNotFoundError:
+                    pass
+            conn.execute("DELETE FROM visit_photos WHERE visit_id=?", (vid,))
             conn.execute("UPDATE visits SET photo=NULL WHERE id=?", (vid,))
         conn.commit()
         return len(rows)

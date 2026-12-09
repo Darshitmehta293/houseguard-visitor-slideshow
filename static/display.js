@@ -12,7 +12,7 @@
   var key = body.getAttribute('data-key');
 
   var POLL_MS = 3000;       // how often to ask the server
-  var ROTATE_MS = 7000;     // time per guest when several are waiting
+  var rotateMs = 7000;      // time per slide (updated from server slide_seconds)
   var RELOAD_MS = 6 * 60 * 60 * 1000;
 
   var stage = document.getElementById('stage');
@@ -25,8 +25,9 @@
   var testMode = /[?&]test=1/.test(window.location.search);
 
   var visits = [];
+  var slides = [];
   var index = 0;
-  var currentId = null;
+  var currentSlideKey = null;
   var offset = 0;           // server clock minus TV clock, in ms
   var failures = 0;
   var lastOk = 0;
@@ -67,46 +68,51 @@
 
   function startRotate() {
     stopRotate();
-    if (visits.length > 1) {
+    if (slides.length > 1) {
       rotateTimer = setInterval(function () {
-        index = (index + 1) % visits.length;
+        index = (index + 1) % slides.length;
         show(index);
-      }, ROTATE_MS);
+      }, rotateMs);
     }
   }
 
   function clearScreen() {
     stopRotate();
-    currentId = null;
+    currentSlideKey = null;
     showSeq++;
     stage.style.display = 'none';
     photoEl.style.backgroundImage = 'none';
   }
 
-  function render(v, i) {
-    photoEl.style.backgroundImage = 'url("' + v.photo + '")';
-    nameEl.textContent = v.name;
-    var meta = 'At the door';
-    if (visits.length > 1) meta = (i + 1) + ' of ' + visits.length + '  -  ' + meta;
-    metaEl.textContent = meta;
+  function slideLabel(s) {
+    var status = s.isPrevious ? 'Returning visitor - previous photo' : (s.returning ? 'Welcome back - at the door' : 'At the door');
+    if (slides.length > 1) return (index + 1) + ' of ' + slides.length + '  -  ' + status;
+    return status;
+  }
+
+  function render(s, i) {
+    index = i;
+    photoEl.style.backgroundImage = 'url("' + s.photo + '")';
+    nameEl.textContent = s.name;
+    metaEl.textContent = slideLabel(s);
     stage.style.display = 'block';
   }
 
   function show(i) {
-    var v = visits[i];
-    if (!v) return;
-    currentId = v.id;
+    var s = slides[i];
+    if (!s) return;
+    currentSlideKey = s.key;
     var seq = ++showSeq;
     var img = new Image();
     var done = false;
     function finish() {
       if (done) return;
       done = true;
-      if (seq === showSeq) render(v, i);   // ignore if something newer was requested
+      if (seq === showSeq) render(s, i);   // ignore if something newer was requested
     }
     img.onload = finish;
     img.onerror = finish;                  // still show the name if the photo fails
-    img.src = v.photo;
+    img.src = s.photo;
     setTimeout(finish, 4000);              // never wait forever on a slow image
   }
 
@@ -116,28 +122,53 @@
     return map;
   }
 
+  function buildSlides(list) {
+    var out = [];
+    for (var i = 0; i < list.length; i++) {
+      var v = list[i];
+      var photos = v.photos && v.photos.length ? v.photos : [{ url: v.photo, is_previous: false }];
+      for (var p = 0; p < photos.length; p++) {
+        out.push({
+          key: v.id + ':' + p + ':' + photos[p].url,
+          visitId: v.id,
+          name: v.name,
+          photo: photos[p].url,
+          isPrevious: !!photos[p].is_previous,
+          returning: !!v.returning,
+          expires_at: v.expires_at
+        });
+      }
+    }
+    return out;
+  }
+
   function setVisits(list) {
     var oldIds = idsOf(visits);
-    var newest = -1;
+    var newestVisitId = null;
     for (var i = 0; i < list.length; i++) {
-      if (!oldIds[list[i].id]) newest = i;   // list is oldest-first, so last new one wins
+      if (!oldIds[list[i].id]) newestVisitId = list[i].id;   // list is oldest-first, so last new one wins
     }
     visits = list;
+    slides = buildSlides(list);
 
-    if (visits.length === 0) {
+    if (slides.length === 0) {
       clearScreen();
       return;
     }
-    if (newest !== -1) {
-      index = newest;               // a new guest just arrived: show them straight away
+    if (newestVisitId !== null) {
+      // Jump to the first slide of the newly arrived guest
+      index = 0;
+      for (var k = 0; k < slides.length; k++) {
+        if (slides[k].visitId === newestVisitId) { index = k; break; }
+      }
       show(index);
       startRotate();
       return;
     }
-    // same guests as before: keep the current one on screen if it is still waiting
+    // Same guests as before: keep the current slide if it is still active
     var found = -1;
-    for (var j = 0; j < visits.length; j++) {
-      if (visits[j].id === currentId) { found = j; break; }
+    for (var j = 0; j < slides.length; j++) {
+      if (slides[j].key === currentSlideKey) { found = j; break; }
     }
     if (found === -1) {
       index = 0;
@@ -150,9 +181,8 @@
   }
 
   function metaUpdate() {
-    var meta = 'At the door';
-    if (visits.length > 1) meta = (index + 1) + ' of ' + visits.length + '  -  ' + meta;
-    metaEl.textContent = meta;
+    if (!slides[index]) return;
+    metaEl.textContent = slideLabel(slides[index]);
   }
 
   function pruneExpired() {
@@ -169,6 +199,9 @@
     lastOk = nowMs();
     dotEl.style.display = 'none';
     offset = data.now * 1000 - nowMs();
+    if (data.slide_seconds && data.slide_seconds >= 2 && data.slide_seconds <= 60) {
+      rotateMs = data.slide_seconds * 1000;
+    }
     setVisits(data.visits || []);
     updateDiag('Connected to server');
   }

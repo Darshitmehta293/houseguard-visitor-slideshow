@@ -30,19 +30,23 @@
   </form>
 
   <form class="step" id="step3" novalidate>
-    <h2>Your photo</h2>
+    <h2>Your photos</h2>
+    <p class="muted" style="margin-top:-8px">Add 1 to 5 photos. Returning visitors also show previous photos on the display.</p>
     <div class="preview" id="preview"></div>
+    <div class="thumbs" id="thumbs"></div>
     <div class="photo-actions">
       <label class="btn" for="cam">Take photo</label>
       <label class="btn" for="gallery">Upload</label>
     </div>
     <input id="cam" type="file" accept="image/*" capture="user">
-    <input id="gallery" type="file" accept="image/*">
+    <input id="gallery" type="file" accept="image/*" multiple>
+    <label class="consent-check" for="consent">
+      <input id="consent" type="checkbox">
+      <span>I consent to my name and photos being displayed on the house TV/display screens and stored for up to {{ retention }} days.</span>
+    </label>
     <p class="error" id="err3"></p>
     <button class="btn primary" type="submit" id="send" disabled>Submit</button>
     <button class="btn link" type="button" data-back="2">Back</button>
-    <p class="consent">Your name, phone number and photo are shown to the people in this house
-      and kept for {{ retention }} days.</p>
   </form>
 
   <section class="step center" id="done">

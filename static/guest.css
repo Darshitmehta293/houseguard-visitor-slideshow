@@ -67,6 +67,21 @@ input:focus { border-color: #2563eb; }
   border: 2px dashed #d1d5db;
 }
 .preview.has { border-style: solid; border-color: #2563eb; }
+.thumbs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.thumb {
+  position: relative; width: 64px; height: 64px; border-radius: 8px;
+  background: #f3f4f6 center / cover no-repeat; border: 2px solid #2563eb;
+}
+.thumb-rm {
+  position: absolute; top: -6px; right: -6px; width: 22px; height: 22px;
+  border-radius: 50%; border: 0; background: #111827; color: #fff;
+  font-size: 14px; line-height: 22px; padding: 0; cursor: pointer;
+}
+.consent-check {
+  display: flex; align-items: flex-start; gap: 10px; margin-top: 14px;
+  font-size: 0.85rem; font-weight: 400; color: #374151; line-height: 1.4; cursor: pointer;
+}
+.consent-check input { width: 18px; height: 18px; margin-top: 2px; flex-shrink: 0; }
 .consent { font-size: 0.8rem; color: #6b7280; margin: 14px 0 0; line-height: 1.4; }
 input[type=file] { display: none; }
 .tick {
